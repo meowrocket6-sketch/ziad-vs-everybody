@@ -1,0 +1,9 @@
+node_modules
+dist
+# source photos and the script that crops them stay private
+ziad-photos
+.prompt.txt
+.DS_Store
+shots
+
+tools/make_heads.py
