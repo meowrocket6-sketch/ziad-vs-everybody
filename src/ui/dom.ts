@@ -13,10 +13,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props?: Props |
 export function add(el: Node, kids: Kid[]) { for (const k of kids) { if (k == null || k === false) continue; if (Array.isArray(k)) add(el, k); else el.appendChild(k instanceof Node ? k : document.createTextNode(String(k))); } }
 export const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const ui = () => document.getElementById('ui')!;
-/** swap the current screen; returns the element. Old screen animates out. */
+let byKey = false; addEventListener('keydown', (e) => { if (['Tab', 'Enter', 'Space'].includes(e.code)) byKey = true; }, true); addEventListener('pointerdown', () => { byKey = false; }, true);
+/** swap the current screen; returns the element. Old screen animates out. The new one ignores taps for a moment, so a double tap can't fall through it. */
 export function screen(cls: string, ...kids: Kid[]): HTMLElement {
   const root = ui(); for (const o of [...root.children] as HTMLElement[]) { if (o.classList.contains('out')) continue; o.classList.add('out'); o.inert = true; setTimeout(() => o.remove(), 240); }
-  const el = h('section', { class: `screen ${cls}` }, ...kids); root.appendChild(el); return el;
+  const el = h('section', { class: `screen ${cls}` }, ...kids); el.classList.add('fresh'); root.appendChild(el);
+  setTimeout(() => { el.classList.remove('fresh'); if (byKey && el.isConnected && document.activeElement === document.body) (el.querySelector<HTMLElement>('.btn:not(.alt):not(:disabled)') ?? el.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true }); }, 320);
+  return el;
 }
 export const say = (t: string) => { const l = document.getElementById('live'); if (l) l.textContent = t; };
 
@@ -29,15 +32,16 @@ export function keepFocus(fn: () => void) {
 export class Pad {
   el = h('div', { class: 'pad' }); down = false; x = 0; y = 0; key = new Set<string>();
   private pid = -1;
-  onDown: (() => void) | null = null; onUp: (() => void) | null = null;
+  onDown: (() => void) | null = null; onUp: (() => void) | null = null; /** focus was lost mid-press: not the player letting go */ onCancel: (() => void) | null = null;
   private kd = (e: KeyboardEvent) => { if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; } this.key.add(e.code); if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); this.down = true; this.onDown?.(); } };
   private ku = (e: KeyboardEvent) => { this.key.delete(e.code); if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); this.down = false; this.onUp?.(); } };
   private up = (e?: Event) => { if (e instanceof PointerEvent && e.pointerId !== this.pid) return; if (this.down) { this.down = false; this.onUp?.(); } };
+  private lost = () => { if (!this.down) return; if (this.onCancel) { this.down = false; this.onCancel(); } else this.up(); };
   constructor() {
     this.el.addEventListener('pointerdown', (e) => { e.preventDefault(); this.pid = e.pointerId; this.x = e.clientX; this.y = e.clientY; this.down = true; this.onDown?.(); });
     this.el.addEventListener('pointermove', (e) => { if (this.down && e.pointerId !== this.pid) return; this.x = e.clientX; this.y = e.clientY; });
-    addEventListener('pointerup', this.up); addEventListener('pointercancel', this.up); addEventListener('blur', this.up); addEventListener('keydown', this.kd); addEventListener('keyup', this.ku);
+    addEventListener('pointerup', this.up); addEventListener('pointercancel', this.up); addEventListener('blur', this.lost); addEventListener('keydown', this.kd); addEventListener('keyup', this.ku);
     (document.activeElement as HTMLElement | null)?.blur?.(); document.body.appendChild(this.el);
   }
-  dispose() { this.el.remove(); removeEventListener('pointerup', this.up); removeEventListener('pointercancel', this.up); removeEventListener('blur', this.up); removeEventListener('keydown', this.kd); removeEventListener('keyup', this.ku); }
+  dispose() { this.el.remove(); removeEventListener('pointerup', this.up); removeEventListener('pointercancel', this.up); removeEventListener('blur', this.lost); removeEventListener('keydown', this.kd); removeEventListener('keyup', this.ku); }
 }

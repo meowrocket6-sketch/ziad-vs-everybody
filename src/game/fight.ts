@@ -16,6 +16,7 @@ const pick = <T,>(a: T[]) => a[(Math.random() * a.length) | 0];
 const Q: Record<Quality, { t: string; c: string; s: Sfx }> = { perfect: { t: 'PERFECT', c: INK.gold, s: 'perfect' }, good: { t: 'GOOD', c: INK.white, s: 'good' }, miss: { t: 'MISTIMED', c: INK.steel, s: 'miss' } };
 
 /* ───────────── timing prompts ───────────── */
+let bail: (() => boolean) | null = null; // leaving the fight ends any prompt at once
 const autoQ = () => (globalThis as { __zveAuto?: Quality }).__zveAuto; // test hook, set from the console only
 type XY = () => { x: number; y: number };
 interface RingOpt { dur?: number; wide?: number; fog?: boolean; label?: string; delay?: number; quiet?: boolean; col?: string }
@@ -26,7 +27,7 @@ export async function ringTiming(stage: Stage, at: XY, o: RingOpt = {}): Promise
     const end = (q: Quality) => { if (res) return; res = q; if (!o.quiet) audio.play(Q[q].s); setTimeout(() => { stage.hud = null; stage.update = null; ok(q); }, 110); pad.dispose(); };
     pad.onDown = () => { if (t < 0.05) return; const d = Math.abs(t - hit); end(d < 0.062 * W ? 'perfect' : d < 0.15 * W ? 'good' : 'miss'); };
     let last = performance.now();
-    stage.update = () => { const n = performance.now(); const dt = Math.min(0.05, (n - last) / 1000); last = n; if (res) { fade += dt * 8; return; } t += dt; if (t > hit + 0.16 * W) end('miss'); };
+    stage.update = () => { const n = performance.now(); const dt = Math.min(0.05, (n - last) / 1000); last = n; if (res) { fade += dt * 8; return; } if (bail?.()) { o.quiet = true; end('miss'); return; } t += dt; if (t > hit + 0.16 * W) end('miss'); };
     stage.hud = (c) => {
       const p = at(), s = stage.toScreen(p.x, p.y), k = clamp(stage.w / 390, 0.9, 1.35); if (t < 0 && !res) return; const r = Math.max(2, R0 * (1 - Math.max(0, t) / dur)) * k; c.save(); c.globalAlpha = 1 - clamp(fade);
       c.beginPath(); c.arc(s.x, s.y, R1 * k, 0, 7); c.lineWidth = 17 * k; c.strokeStyle = INK.ink; c.stroke(); c.lineWidth = 10 * k; c.strokeStyle = res === 'perfect' ? INK.white : INK.gold; c.stroke();
@@ -43,7 +44,7 @@ export async function holdTiming(stage: Stage, from: XY, to: XY, wide = 1, fog =
     const end = (q: Quality) => { if (res) return; res = q; audio.hum('light', null); audio.play(Q[q].s); pad.dispose(); setTimeout(() => { stage.hud = null; stage.update = null; stage.over = null; stage.ziad.auraBoost = 0; ok(q); }, 120); };
     pad.onDown = () => { on = true; }; pad.onUp = () => { if (!on) return; const d = Math.abs(v - Z); end(d < 0.055 * wide ? 'perfect' : d < 0.14 * wide ? 'good' : 'miss'); };
     let last = performance.now();
-    stage.update = () => { const n = performance.now(), dt = Math.min(0.05, (n - last) / 1000); last = n; if (res) return; if (on) { v += dt * (0.55 + v * 0.55); audio.hum('light', v); stage.ziad.auraBoost = v * 40; stage.rival.shake = v * 5; if (v > Z + 0.15 * wide) end('miss'); } else if ((idle += dt) > 6) end('miss'); };
+    stage.update = () => { const n = performance.now(), dt = Math.min(0.05, (n - last) / 1000); last = n; if (res) return; if (bail?.()) { end('miss'); return; } if (on) { v += dt * (0.55 + v * 0.55); audio.hum('light', v); stage.ziad.auraBoost = v * 40; stage.rival.shake = v * 5; if (v > Z + 0.15 * wide) end('miss'); } else if ((idle += dt) > 6) end('miss'); };
     stage.over = (c, t) => { if (!on) return; const a = from(), b = to(); c.save(); c.globalAlpha = 0.85; const w = 4 + v * 26 + Math.sin(t * 40) * 3; shape(c, INK.gold, (c) => poly(c, [a.x, a.y - 3, lerp(a.x, b.x, v), lerp(a.y, b.y, v) - w, lerp(a.x, b.x, v), lerp(a.y, b.y, v) + w, a.x, a.y + 3]), 4); c.restore(); };
     stage.hud = (c) => {
       const W = Math.min(330, stage.w - 60), x = (stage.w - W) / 2, y = stage.h - Math.max(120, stage.safe.b * 0.6); shape(c, INK.paper, (c) => c.roundRect(x, y, W, 30, 15), 4); shape(c, '#9ccf86', (c) => c.rect(x + W * (Z - 0.14 * wide), y + 2, W * 0.28 * wide, 26), 0); shape(c, INK.gold, (c) => c.rect(x + W * (Z - 0.055 * wide), y + 2, W * 0.11 * wide, 26), 0);
@@ -58,7 +59,7 @@ export interface FightOpts { rivalLook?: Look; rivalName?: string; coach?: boole
 export async function runFight(stage: Stage, f: Fight, o: FightOpts): Promise<'win' | 'lose' | 'quit'> {
   const Z = stage.ziad, R = stage.rival, run = f.run, W = run.head === 'grin' ? 1.2 : 1, name = o.rivalName ?? f.rival.name; const X = 158 + (f.my.guns + f.their.guns) * 0.28;
   Z.x = -X; R.x = X; Z.facing = 1; Z.visible = R.visible = true; Z.y = R.y = 0; Z.hideProp = false; if (o.rivalLook) { R.setLook(o.rivalLook, true); R.facing = -1; } else R.setRival(f.rival.id, f.their); R.mood = 'idle'; const home = Z.head!;
-  const quitEv = { q: false };
+  const quitEv = { q: false }; bail = o.quit;
 
   /* HUD */
   const bar = (cls: string, label: string) => { const fill = h('i'), lag = h('u'), num = h('b'); const el = h('div', { class: `bar ${cls}`, role: 'meter', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100 }, lag, fill, num); return { el, set(v: number, max = 100, txt?: string) { const p = clamp(v / max) * 100; fill.style.width = lag.style.width = `${p}%`; num.textContent = txt ?? String(Math.round(v)); el.setAttribute('aria-valuenow', String(Math.round(p))); } }; };
@@ -66,10 +67,10 @@ export async function runFight(stage: Stage, f: Fight, o: FightOpts): Promise<'w
   const bubble = h('div', { class: 'intent' }), tray = h('div', { class: 'tray' }), coach = h('p', { class: 'coach', hidden: true });
   const el = screen('fight', h('header', { class: 'hud' }, h('div', { class: 'side me' }, h('h2', null, 'Ziad'), ego.el, h('div', { class: 'minis' }, h('span', null, 'Hype'), hype.el, h('span', null, 'Sus'), sus.el)), h('div', { class: 'side them' }, h('h2', null, name), rego.el, h('p', { class: 'nick' }, f.rival.nick))), bubble, h('div', { class: 'dock' }, coach, tray));
   const sync = () => { ego.set(f.ego, f.maxEgo); rego.set(f.rEgo, f.rMaxEgo); hype.set(f.hype, 100, f.hype >= 100 ? 'MOG ready' : ''); sus.set(f.sus, 100, f.sus >= 70 ? 'Careful' : ''); sus.el.classList.toggle('hot', f.sus >= 70); Z.glitch = f.sus / 100; hype.el.classList.toggle('full', f.hype >= 100); };
-  sync(); const duel = (snap = false, k = 4) => { stage.setSafe({ t: stage.h < 560 ? 90 : 148, b: stage.w >= 900 ? 140 : Math.min(250, stage.h * 0.31) }); stage.frameDuel(snap, k); };
+  sync(); const duel = (snap = false, k = 4) => { stage.setSafe({ t: stage.h < 560 ? 90 : 148, b: stage.h < 560 ? 84 : stage.w >= 900 ? 140 : Math.min(250, stage.h * 0.31) }); stage.frameDuel(snap, k); };
   /** while the move tray is down the fighters get the whole screen */
   const action = () => stage.setSafe({ t: stage.h < 560 ? 90 : 148, b: 26 });
-  const placeBubble = () => { const p = R.headPos(), s = stage.toScreen(p.x, p.y - 128 * 1); bubble.style.transform = `translate(${clamp(s.x, 70, stage.w - 70)}px, ${Math.max(196, s.y)}px) translate(-50%,-100%)`; };
+  const placeBubble = () => { const p = R.headPos(), s = stage.toScreen(p.x, p.y - 128 * 1); bubble.style.transform = `translate(${clamp(s.x, 70, stage.w - 70)}px, ${Math.max(stage.h < 560 ? 126 : 196, s.y)}px) translate(-50%,-100%)`; };
   const say2 = (t: string | null) => { coach.hidden = !t; if (t) { coach.textContent = t; say(t); } };
 
   /* choreography */
@@ -103,7 +104,7 @@ export async function runFight(stage: Stage, f: Fight, o: FightOpts): Promise<'w
   const choose = () => new Promise<MoveId | 'quit'>((ok) => {
     const n = (k: 'hit' | 'bolt' | 'eye', v: string | number, what: string) => h('span', { class: `n-${k}` }, icon[k](), String(v), h('span', { class: 'sr' }, ` ${what} `)); tray.replaceChildren(); const it = intentOf(f); bubble.hidden = false; bubble.replaceChildren(h('small', null, 'Next up'), it === 'special' ? h('b', null, f.rival.gimmick.name) : h('b', null, statIcon(it), STAT_NAME[it])); bubble.classList.toggle('special', it === 'special'); say(`${name} is about to use ${it === 'special' ? f.rival.gimmick.name : STAT_NAME[it]}`);
     const watch = setInterval(() => { if (o.quit()) { clearInterval(watch); removeEventListener('keydown', keys); ok('quit'); } }, 120), go = (id: MoveId) => { clearInterval(watch); audio.play('select'); tray.classList.add('off'); removeEventListener('keydown', keys); say2(null); ok(id); };
-    const ids = ringUp(f); const keys = (e: KeyboardEvent) => { const n = +e.key; if (n >= 1 && n <= 6 && f.banned !== ids[n - 1]) go(ids[n - 1]); if ((e.key === '7' || e.key === 'm') && f.hype >= 100) go('mog'); }; addEventListener('keydown', keys);
+    const ids = ringUp(f); const keys = (e: KeyboardEvent) => { if (e.ctrlKey || e.metaKey || e.altKey) return; const n = +e.key; if (n >= 1 && n <= 6 && f.banned !== ids[n - 1]) go(ids[n - 1]); if ((e.key === '7' || e.key === 'm') && f.hype >= 100) go('mog'); }; addEventListener('keydown', keys);
     if (f.hype >= 100) tray.append(h('button', { class: 'move mogbtn', onclick: () => go('mog') }, h('b', null, 'MOG'), h('span', null, 'Finish it. No Sus.'), h('span', { class: 'nums' }, n('hit', previewDamage(f, 'mog'), 'damage'))));
     ids.forEach((id, i) => {
       const m = MOVES[id]; if (id === 'humble') { tray.append(h('button', { class: 'move humble', onclick: () => go(id) }, h('b', null, m.name), h('span', { class: 'tag' }, 'Calm'), h('span', { class: 'nums' }, n('eye', '−42', 'Sus'), h('span', null, '+12 Ego')))); return; }

@@ -22,12 +22,18 @@ export const TOOLS: ToolInfo[] = [
 const F = (px: number) => `${px}px "League Gothic", Impact, sans-serif`;
 function label(c: Ctx, s: string, x: number, y: number, px: number, col: string = INK.white, w = 0.2) { c.font = F(px); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.lineWidth = px * w; c.strokeStyle = INK.ink; c.strokeText(s, x, y); c.fillStyle = col; c.fillText(s, x, y); }
 
+/** Until the first touch a tool can be backed out of for free. */
+export const CANCELLED = -1; let cancel: (() => void) | null = null; let touched: (() => void) | null = null;
+export const cancelTool = () => cancel?.(); export const onToolStart = (fn: (() => void) | null) => { touched = fn; };
+function cancellable(pad: Pad, game: Promise<number>): Promise<number> {
+  return new Promise((ok) => { const off = () => { cancel = null; removeEventListener('keydown', key); }, start = () => { off(); touched?.(); touched = null; }, key = (e: KeyboardEvent) => { if (e.code === 'Escape') cancel?.(); else if (['Space', 'Enter', 'ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD'].includes(e.code)) start(); }; cancel = () => { off(); ok(CANCELLED); }; pad.el.addEventListener('pointerdown', start, { once: true }); addEventListener('keydown', key); void game.then((v) => { off(); ok(v); }); });
+}
 export async function runTool(stage: Stage, stat: Stat, level: number, wide = 1): Promise<number> {
   const auto = (globalThis as { __zveAuto?: string }).__zveAuto; if (auto) { await wait(200); return auto === 'miss' ? 0.2 : auto === 'good' ? 0.75 : 1; }
   const pad = new Pad(); let score = 0;
-  try { score = await ({ height: legJack, jaw: chisel, guns: pump, aura: keyLight } as Record<string, typeof legJack>)[stat](stage, pad, level, wide); }
+  try { score = await cancellable(pad, ({ height: legJack, jaw: chisel, guns: pump, aura: keyLight } as Record<string, typeof legJack>)[stat](stage, pad, level, wide)); }
   finally { pad.dispose(); stage.update = null; stage.over = null; stage.hud = null; audio.hum('rise', null); stage.ziad.tilt = 0; stage.ziad.wobble = 0; stage.ziad.auraBoost = 0; stage.ziad.hideProp = false; }
-  return clamp(score);
+  return score === CANCELLED ? score : clamp(score);
 }
 
 /** Scrub the give-away editing artefacts off him before the ref looks. Resolves 0..1. */
@@ -36,7 +42,7 @@ export async function runBlender(stage: Stage, wide = 1): Promise<number> {
   const pad = new Pad(), z = stage.ziad, DUR = 6.5, H = totalHeight(z.legT); z.pose.set('idle'); z.glitch = 0; stage.frameRect(-200, -H - 40, 200, 60, false, 5); const hp = z.headPos(), torso = hp.y + 190;
   const spots = [[-62, hp.y - 20], [66, hp.y + 34], [-30, hp.y + 88], [78, torso - 40], [-84, torso + 10], [20, torso + 40], [-26, torso + 130], [34, Math.min(-60, torso + 190)], [-40, -34]].map(([x, y], i) => ({ x: x + (Math.random() - 0.5) * 22, y: y + (Math.random() - 0.5) * 18, hp: 1, k: i % 3 })); let t0 = 0, started = false, lx = 0, ly = 0, was = false, sfx = 0;
   try {
-    return await new Promise<number>((done) => {
+    return await cancellable(pad, new Promise<number>((done) => {
       let over = false; const left = () => spots.filter((s) => s.hp > 0).length; const fin = async () => { over = true; const s = 1 - left() / spots.length; audio.hum('air', null); audio.play(s > 0.68 ? 'perfect' : 'good'); last.note = s === 1 ? 'Not a pixel out of place.' : `Missed ${left()} ${left() === 1 ? 'glitch' : 'glitches'}.`; stage.word(s === 1 ? 'SEAMLESS!' : s > 0.6 ? 'SMOOTH' : 'SMUDGY', z.x, hp.y + 200, { size: 52 }); await wait(620); done(s); };
       const zap = (s: (typeof spots)[0]) => { s.hp = 0; audio.play('spark', { pitch: 0.9 + (spots.length - left()) * 0.06 }); stage.emit('spark', s.x, s.y, 7, { speed: 220, cols: [INK.white, INK.gold, INK.sky], life: 0.5 }); };
       pad.onDown = () => { started = true; if (pad.key.has('Space') || pad.key.has('Enter')) { const s = spots.find((s) => s.hp > 0); if (s && (s.hp -= 0.5) <= 0) zap(s); } };
@@ -46,7 +52,7 @@ export async function runBlender(stage: Stage, wide = 1): Promise<number> {
       };
       stage.over = (c, t) => { for (const s of spots) { if (s.hp <= 0) continue; glitchBlock(c, s.x, s.y, t, s.k, 15, 0.35 + s.hp * 0.65); } if (pad.down && !pad.key.has('Space')) shape(c, null, (c) => ellipse(c, lx, ly, 40 * wide), 5); };
       stage.hud = (c) => { const cx = (stage.safe.l + stage.w - stage.safe.r) / 2; label(c, started ? Math.max(0, DUR - t0).toFixed(1) : 'RUB OUT THE GLITCHES', cx, stage.h - stage.safe.b - 30, started ? 40 : 42, started ? INK.white : INK.gold); };
-    });
+    }));
   } finally { pad.dispose(); stage.update = null; stage.over = null; stage.hud = null; }
 }
 
@@ -62,7 +68,8 @@ function legJack(stage: Stage, pad: Pad, level: number, wide: number): Promise<n
       stage.setSafe({ t: 60, b: 60 }); stage.frameRect(-H * 0.32, -H - 120, H * 0.32, 80, false, 6.5); await wait(900);
       z.tilt = 0; z.wobble = 0; z.legT = legFor(level); audio.play('whoosh'); stage.update = null; stage.emit('dust', 0, -10, 14, { speed: 260, up: 30, g: 0, cols: [INK.paperDark], size: 20, life: 0.7 }); await wait(260); done(s);
     };
-    pad.onDown = () => { if (state === 'ready') { state = 'hold'; audio.play('creak'); } }; pad.onUp = () => { if (state !== 'hold') return; if (ext > 0.12) void finish(false); else { state = 'ready'; ext = 0; ph = 0; z.tilt = 0; z.wobble = 0; z.legT = base; audio.hum('rise', null); } }; // a stray tap costs nothing
+    const reset = () => { state = 'ready'; ext = 0; ph = 0; z.tilt = 0; z.wobble = 0; z.legT = base; audio.hum('rise', null); };
+    pad.onDown = () => { if (state === 'ready') { state = 'hold'; audio.play('creak'); } }; pad.onUp = () => { if (state !== 'hold') return; if (ext > 0.12) void finish(false); else reset(); }; pad.onCancel = () => { if (state === 'hold') reset(); }; // a stray tap or a lost window costs nothing
     stage.update = (dt) => {
       if (state !== 'hold') { if (state === 'ready') cam(6); return; }
       ext += dt * (0.2 + 0.2 * ext); ph += dt * (1.7 + ext * 1.7 + level / 110); const L = base + ext * span; z.leg = z.legT = L; z.legV = 0; z.wobble = 6 + ext * 26; z.tilt = (bub() * 0.09 * (0.3 + ext) * 500) / Math.max(500, L); audio.hum('rise', clamp(ext)); if ((creak += dt) > 0.75 - ext * 0.35) { creak = 0; audio.play('creak', { gain: 0.5, pitch: 1 + ext * 0.4 }); }
